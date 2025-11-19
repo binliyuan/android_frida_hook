@@ -1,233 +1,209 @@
 Java.perform(function () {
-    console.log("=== Network Sniffer Loaded ===");
+    // 已知的 HttpURLConnection 实现类
+    var REAL_IMPLS = [
+        "com.android.okhttp.internal.huc.HttpURLConnectionImpl",
+        "com.android.okhttp.internal.huc.HttpsURLConnectionImpl",
+        "com.android.okhttp.internal.huc.DelegatingHttpsURLConnection"
+    ];
 
-    // -------------------------------------
-    // OKHTTP3 (Most apps use it)
-    // -------------------------------------
-    try {
-        var BufferClass = Java.use("okio.Buffer");
-        var Request = Java.use("okhttp3.Request");
-        var OkHttpClient = Java.use("okhttp3.OkHttpClient");
-        var Call = Java.use("okhttp3.Call");
-
-        // 拦截 RequestBody.writeTo()
-        var RequestBody = Java.use("okhttp3.RequestBody");
-
-        RequestBody.writeTo.implementation = function (buffer) {
-            try {
-                this.writeTo(buffer);
-
-                var buf = Java.cast(buffer, BufferClass);
-                var body = buf.clone().readUtf8();
-
-                console.log("\n===== [OKHTTP REQUEST] =====");
-                console.log("URL: " + this.contentType());
-                console.log("Body: " + body);
-            } catch (e) {
-                console.log("ERR writeTo: " + e);
-            }
-        };
-
-        // 拦截 ResponseBody.string()
-        var ResponseBody = Java.use("okhttp3.ResponseBody");
-
-        ResponseBody.string.implementation = function () {
-            var result = this.string();
-            console.log("\n===== [OKHTTP RESPONSE] =====");
-            console.log(result);
-            return result;
-        };
-
-        console.log("[+] OKHTTP3 hooked");
-    } catch (e) {
-        console.log("err okh: " + e);
-    }
-
-
-    // -------------------------------------
-    // HttpURLConnection
-    // -------------------------------------
-    try {
-        var HUC = Java.use("com.android.okhttp.internal.huc.HttpURLConnectionImpl");
-
-        HUC.getOutputStream.implementation = function () {
-            var os = this.getOutputStream();
-            console.log("\n===== [HUC REQUEST] =====");
-            console.log("URL: " + this.getURL());
-            return os;
-        };
-
-        HUC.getInputStream.implementation = function () {
-            var is = this.getInputStream();
-            console.log("\n===== [HUC RESPONSE STREAM] =====");
-            console.log("URL: " + this.getURL());
-            return is;
-        };
-
-        console.log("[+] HttpURLConnection hooked");
-    } catch (e) {
-        console.log("err huc: " + e);
-    }
-
+    // 引入需要的 Java 类
+    var ByteArrayOutputStream = Java.use("java.io.ByteArrayOutputStream");
+    var ByteArrayInputStream = Java.use("java.io.ByteArrayInputStream");
+    var GZIPInputStream = Java.use("java.util.zip.GZIPInputStream");
+    var StringCls = Java.use("java.lang.String");
+    var InputStream = Java.use("java.io.InputStream");
+    // 遍历并 hook 所有实现类
+    REAL_IMPLS.forEach(function (clsName) {
         try {
-        var HUC = Java.use("java.net.HttpURLConnection");
+            var HUC = Java.use(clsName);
+            console.log("✔ 成功 hook 类:", clsName);
+var original_getOutputStream = HUC.getOutputStream;
+var original_getInputStream = HUC.getInputStream;
+            // ====== 捕获请求体（Request Body）======
+            HUC.getOutputStream.implementation = function () {
+                // 获取当前请求的 URL 和方法
+                var url = this.getURL().toString();
+                // console.log("Request url:", url);
+                // 获取原始输出流
+                var os = original_getOutputStream.call(this);
+                hookOsInstance(os);
+                // 🔥 获取类名
+                // console.log("OutputStream 类名:", os.$className);
 
-        HUC.getOutputStream.implementation = function () {
-            var os = this.getOutputStream();
-            console.log("\n==== 📤 HttpURLConnection REQUEST ====");
-            console.log("URL:", this.getURL().toString());
-            console.log("Method:", this.getRequestMethod());
-            return os;
-        };
-
-        HUC.getInputStream.implementation = function () {
-            var is = this.getInputStream();
-            console.log("\n==== 📥 HttpURLConnection RESPONSE ====");
-            console.log("URL:", this.getURL().toString());
-            return is;
-        };
-
-        console.log("[✓] HttpURLConnection Hook done");
-    } catch (e) {}
-
-
-    // -------------------------------------
-    // WebView XHR & fetch
-    // -------------------------------------
-    Java.perform(function () {
-        try {
-            var WebChromeClient = Java.use("android.webkit.WebChromeClient");
-
-            WebChromeClient.onConsoleMessage.overload(
-                "android.webkit.ConsoleMessage"
-            ).implementation = function (msg) {
-
-                var text = msg.message();
-                if (text.startsWith("__XHR__")) {
-                    console.log("\n===== [XHR] =====");
-                    console.log(text.replace("__XHR__", ""));
-                }
-                return this.onConsoleMessage(msg);
+                return os;
             };
 
-            console.log("[+] Web XHR hook installed (need JS injection)");
+            // ====== 捕获响应体（Response Body）======
+            HUC.getInputStream.implementation = function () {
+                // 获取响应的 URL、状态码
+                var url = this.getURL().toString();
+                                // console.log("Response url:", url);
+                var is = original_getInputStream.call(this);
+
+                // 🔥 获取类名
+                // console.log("InputStream 类名:", is.$className);
+
+                return is;
+            };
+
         } catch (e) {
-            console.log("err web: " + e);
+            console.log("✘ 无法 hook 类", clsName, "原因:", e.message);
         }
     });
 
+        try {
+        var Sink = Java.use("com.android.okhttp.okio.RealBufferedSink");
 
+        Sink.write.overload('[B', 'int', 'int').implementation = function (data, offset, byteCount) {
+            var bytes = data.slice(offset, offset + byteCount);
 
-    try {
-        var JsonReq = Java.use("com.android.volley.toolbox.JsonRequest");
-
-        JsonReq.parseNetworkResponse.implementation = function (response) {
-            var data = Java.use("java.lang.String").$new(response.data);
-            console.log("\n==== 📥 Volley RESPONSE ====");
-            console.log(data);
-            console.log("===========================\n");
-            return this.parseNetworkResponse(response);
-        };
-
-        JsonReq.getBody.implementation = function () {
-            var data = this.getBody();
+            console.log("\n===== 📤 Okio Request Body =====");
+            console.log("RealBufferedSink Length:", byteCount);
             try {
-                console.log("\n==== 📤 Volley REQUEST ====");
-                console.log(Java.use("java.lang.String").$new(data));
-                console.log("===========================\n");
-            } catch (e) {}
-            return data;
+                console.log("Text:", Java.use("java.lang.String").$new(bytes));
+            } catch (e) {
+                console.log("Binary Data");
+            }
+
+            return this.write(data, offset, byteCount);
         };
 
-        console.log("[✓] Volley Hook done");
-    } catch (e) {}
+        console.log("✔ Hooked RealBufferedSink.write()");
+    } catch (e) {
+        console.log("Sink hook failed:", e);
+    }
 
+
+    // === 捕获 Okio Source（Response Body 读取）===
     try {
-        var WV = Java.use("android.webkit.WebViewClient");
+        var Source = Java.use("com.android.okhttp.okio.RealBufferedSource");
 
-        WV.shouldInterceptRequest.overload(
-            'android.webkit.WebView',
-            'java.lang.String'
-        ).implementation = function (wv, url) {
-            console.log("\n==== 🌐 WebView Request ====");
-            console.log("URL:", url);
-            console.log("================================\n");
-            return this.shouldInterceptRequest(wv, url);
+        Source.read.overload('[B', 'int', 'int').implementation = function (buffer, offset, len) {
+            var count = this.read(buffer, offset, len);
+                    console.log("RealBufferedSource count", count);
+            if (count > 0) {
+                var bytes = buffer.slice(offset, offset + count);
+
+                console.log("\n===== 📥 Okio Response Body =====");
+                console.log("Length:", count);
+                try {
+                    console.log("Text:", Java.use("java.lang.String").$new(bytes));
+                } catch (e) {
+                    console.log("Binary Data");
+                }
+            }
+            return count;
         };
 
-        console.log("[✓] WebView Hook done");
-    } catch (e) {}
+        console.log("✔ Hooked RealBufferedSource.read()");
+    } catch (e) {
+        console.log("Source hook failed:", e);
+    }
 
+        function hookAllWriteMethods(obj) {
         try {
-        var SS = Java.use("java.net.Socket");
-        SS.getOutputStream.implementation = function () {
-            console.log("\n==== 📤 Socket Send ====");
-            console.log("Remote:", this.getInetAddress().toString());
-            return this.getOutputStream();
-        };
+            var cls = obj.getClass();
+            var methods = cls.getDeclaredMethods();
 
-        SS.getInputStream.implementation = function () {
-            console.log("\n==== 📥 Socket Recv ====");
-            console.log("Remote:", this.getInetAddress().toString());
-            return this.getInputStream();
-        };
+            console.log("\n🔍 OutputStream Class:", cls.getName());
+            console.log("🔍 Found Methods:", methods.length);
 
-        console.log("[✓] Socket Hook done");
-    } catch (e) {}
+            methods.forEach(function (m) {
+                var name = m.getName();
+                
+                // 只 Hook 写操作
+                if (name === "write") {
+                    try {
+                        var method = obj[name];
 
-        try {
-        var HUC = Java.use("java.net.HttpURLConnection");
+                        // 获取所有 overloads
+                        method.overloads.forEach(function (overload) {
+                            var sig = overload.returnType.className + " " + name + "(" +
+                                overload.argumentTypes.map(t => t.className).join(", ") + ")";
 
-        HUC.getOutputStream.implementation = function () {
-            var os = this.getOutputStream();
-            console.log("\n==== 📤 HttpURLConnection REQUEST ====");
-            console.log("URL:", this.getURL().toString());
-            console.log("Method:", this.getRequestMethod());
-            return os;
-        };
+                            console.log("✔ Hook write method:", sig);
 
-        HUC.getInputStream.implementation = function () {
-            var is = this.getInputStream();
-            console.log("\n==== 📥 HttpURLConnection RESPONSE ====");
-            console.log("URL:", this.getURL().toString());
-            return is;
-        };
+                            overload.implementation = function () {
+                                try {
+                                    console.log("\n===== 📤 OutputStream.write() Hook =====");
+                                    
+                                    for (var i = 0; i < arguments.length; i++) {
+                                        var arg = arguments[i];
 
-        console.log("[✓] HttpURLConnection Hook done");
-    } catch (e) {}
+                                        if (arg) {
+                                            // byte[]
+                                            console.log("→ byte[] length:", arg.length);
 
-        try {
-        var Buffer = Java.use("okio.Buffer");
-        var Request = Java.use("okhttp3.Request");
-        var Response = Java.use("okhttp3.Response");
-        var ResponseBody = Java.use("okhttp3.ResponseBody");
+                                            try {
+                                                var text = Java.use("java.lang.String").$new(arg);
+                                                console.log("→ Text:\n", text);
+                                            } catch (e) {
+                                                console.log("→ Binary data");
+                                            }
+                                        } else {
+                                            console.log("→ arg[" + i + "] =", arg);
+                                        }
+                                    }
+                                } catch (e) {
+                                    console.log("write hook error:", e);
+                                }
 
-        // --- 请求 ---
-        Request.body.implementation = function () {
-            var body = this.body();
+                                return overload.apply(this, arguments);
+                            };
+                        });
+
+                    } catch (e) {
+                        console.log("Failed to hook write of", name, e);
+                    }
+                }
+            });
+
+        } catch (e) {
+            console.log("Reflection hook failed:", e);
+        }
+    }
+
+
+function hookOsInstance(os) {
+    Java.perform(function () {
+        var byteArrayClass = Java.use("[B");
+
+        // 保存原始 write 方法
+        var originalWrite = os.write.overload('[B', 'int', 'int');
+
+        // 重新实现 write 方法
+        originalWrite.implementation = function (data, offset, count) {
+            var bytes = Java.array('byte', data).slice(offset, offset + count);
+            var text = "";
             try {
-                var buf = Buffer.$new();
-                body.writeTo(buf);
-
-                console.log("\n==== 📤 OKHTTP REQUEST ====");
-                console.log("URL:", this.url().toString());
-                console.log("Method:", this.method());
-                console.log("Headers:\n", this.headers().toString());
-                console.log("Body:\n", buf.readUtf8());
-                console.log("==========================\n");
+                text = Java.use("java.lang.String").$new(bytes, "UTF-8");
             } catch (e) {}
-            return body;
+
+            console.log("\n📤 [OkHttp REQUEST BODY]");
+            console.log("Length:", count, "bytes");
+            console.log("Body:", text);
+
+            // 调用原始 write 方法
+            return originalWrite.call(this, data, offset, count);
         };
 
-        // --- 响应 ---
-        ResponseBody.string.implementation = function () {
-            var body = this.string();
-            console.log("\n==== 📥 OKHTTP RESPONSE ====");
-            console.log("Body:\n" + body);
-            console.log("===========================\n");
-            return body;
-        };
 
-        console.log("[✓] OkHttp Hook done");
-    } catch (e) { }
+            var write1 = os.write.overload('[B');
+            write1.implementation = function (data) {
+    var text = "";
+    try { 
+        var len = Math.min(data.length, 1024); // 只打印前 1KB
+        text = Java.use("java.lang.String").$new(data, 0, len, "UTF-8");
+        if (data.length > 1024) text += "...（省略后续）";
+    } catch(e){}
+
+    console.log("\n📤 [OkHttp REQUEST BODY]");
+    console.log("Length:", data.length, "bytes");
+    console.log("Body snippet:", text);
+
+    return write1.call(this, data);
+            };
+        console.log("✓ Hooked this OutputStream instance write()");
+    });
+}
 });
